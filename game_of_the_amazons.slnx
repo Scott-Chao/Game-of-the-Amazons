@@ -1,0 +1,7 @@
+<Solution>
+  <Configurations>
+    <Platform Name="x64" />
+    <Platform Name="x86" />
+  </Configurations>
+  <Project Path="game_of_the_amazons/game_of_the_amazons.vcxproj" Id="f5aac6ff-0174-4731-acef-4e8e98a667a8" />
+</Solution>
