@@ -3,10 +3,10 @@
 
 #include <vector>
 #include <string>
+#include <algorithm>
+#include "bitboard.h"
 
-/**
- * @brief Enum for the state of a cell on the game board.
- */
+// Cell state values stored in the 2D board and used to identify pieces.
 enum CellState {
 	kEmpty = 0,
 	kWhiteAmazon = 1,
@@ -14,24 +14,21 @@ enum CellState {
 	kArrow = 3
 };
 
-/**
- * @brief Represents a single coordinate (row, col) on the board.
- */
+// Simple (row, col) coordinate on the 8x8 board.
 struct Coordinate {
 	int row;
 	int col;
 
-	/**
-	 * @brief Overloaded equality operator for easy coordinate comparison.
-	 */
+	// Compare coordinates for equality.
 	bool operator==(const Coordinate& other) const {
 		return row == other.row && col == other.col;
 	}
+	bool operator!=(const Coordinate& other) const {
+		return !(*this == other);
+	}
 };
 
-/**
- * @brief Represents a full move in the game: Amazon move (Start->End) and Arrow shot (End->Arrow).
- */
+// Represents a full Amazon move: move from StartPos to EndPos, then shoot ArrowPos.
 struct Move {
 	Coordinate StartPos;
 	Coordinate EndPos;
@@ -40,64 +37,100 @@ struct Move {
 
 class GameModel {
 public:
-	// Static configuration
+	// Board dimensions.
 	static constexpr int kBoardSize = 8;
 
-	// Core game state
-	int board_[kBoardSize][kBoardSize] = {};
-	int current_player_ = kWhiteAmazon;
+	// Bitboard representation of pieces and arrows.
+	Bitboard white_amazons_;
+	Bitboard black_amazons_;
+	Bitboard arrows_;
+	Bitboard occupied_;
+	BitboardState current_state_;
 
-	/**
-	 * @brief Initializes the board to the standard starting position.
-	 */
+	// Current player index.
+	CellState current_player_ = kWhiteAmazon;
+
+	// Constructor: set empty initial state (bitboards and board array).
+	GameModel();
+
+	// Initialize the board to the standard starting position and reset turn.
 	void InitializeBoard();
 
-	/**
-	 * @brief Returns a const reference to the game board array.
-	 * @return const reference to board_[kBoardSize][kBoardSize].
-	 */
-	const int (&GetBoard() const)[kBoardSize][kBoardSize] { return board_; }
-	
-	/**
-	 * @brief Gets the ID of the player whose turn it is.
-	 * @return The current player ID (kWhiteAmazon or kBlackAmazon).
-	 */
-	int GetCurrentPlayer() const { return current_player_; }
+	// Return the cell state at the given (row, col).
+	const CellState GetCellState(int row, int col) const {
+		Bitboard mask = Bit(row, col);
+		if (white_amazons_ & mask) {
+			return kWhiteAmazon;
+		} else if (black_amazons_ & mask) {
+			return kBlackAmazon;
+		} else if (arrows_ & mask) {
+			return kArrow;
+		} else {
+			return kEmpty;
+		}
+	}
 
-	/**
-	 * @brief Checks if a straight-line path between two coordinates is valid and unobstructed.
-	 * @param start The starting coordinate.
-	 * @param end The ending coordinate.
-	 * @return true if the path is valid and end is empty, false otherwise.
-	 */
+	// Return the full bitboard state.
+	BitboardState GetBitboardState() const {
+		return { white_amazons_, black_amazons_, arrows_, occupied_ };
+	}
+
+	// Return the cell state value for the player whose turn it is.
+	CellState GetCurrentPlayer() const { return current_player_; }
+	void SetCurrentPlayer(CellState player_id) { current_player_ = player_id; }
+
+	// Validate a straight-line unobstructed path (horizontal, vertical, diagonal).
 	bool IsValidPath(const Coordinate& start, const Coordinate& end) const;
 
-	/**
-	 * @brief Attempts to execute a full Move-Shoot action.
-	 * @param move The full Move (S->D->R) to execute.
-	 * @return true if the move is legal and executed, false otherwise.
-	 */
-	bool TryExecuteMove(const Move& move);
+	
+	void MakeMove(const Move& move);
+	void UndoLastMove();
 
-	/**
-	 * @brief Generates all legal moves for the current player.
-	 * @return A vector of all possible Move structures.
-	 */
+	// Execute components of a move. These modify the board and bitboards.
+	bool TryExecuteAmazonMove(const Coordinate& start_pos, const Coordinate& end_pos);
+	bool TryExecuteArrowMove(const Coordinate& amazon_pos, const Coordinate& arrow_pos);
+	void RevertLastAmazonMove();
+
+	// Generate available movement/shot targets for a given amazon position.
+	std::vector<Coordinate> GetAmazonTargets(const Coordinate& start_pos) const;
+	std::vector<Coordinate> GetArrowTargets(const Coordinate& start_pos) const;
+
+	Bitboard GetQueenMoves(int start_idx, Bitboard occupied_mask) const;
+
+	// Enumerate all legal S->D->R moves for the current player.
 	std::vector<Move> GenerateLegalMoves() const;
+	int CountLegalMoves() const;
 
-	/**
-	 * @brief Saves the current game state to a file.
-	 * @param filename The path to the save file.
-	 * @return true on success, false on failure.
-	 */
+	void SwitchPlayer();
+
+	// Game over when no legal moves remain for the current player.
+	bool IsGameOver() const;
+
+	CellState GetWinner() const;
+
+	uint64_t GetHashKey() const { return hash_key_; }
+	uint64_t ComputeFullHash() const;
+
+	// Persistence: save/load current player and 2D board state to/from a file.
 	bool SaveGame(const std::string& filename) const;
-
-	/**
-	 * @brief Loads the game state from a file.
-	 * @param filename The path to the save file.
-	 * @return true on success, false on failure.
-	 */
 	bool LoadGame(const std::string& filename);
+
+private:
+	std::vector<Move> move_history_;
+
+	uint64_t hash_key_;
+
+	// Remember the last amazon move to allow undoing the amazon relocation.
+	Coordinate last_amazon_start_pos_;
+	Coordinate last_amazon_end_pos_;
+
+	// Generate queen-like moves (8 directions) from start given an occupied mask.
+	void GenerateQueenMoves(const Coordinate& start, 
+							Bitboard occupied_mask, std::vector<Coordinate>& targets_out) const;
+
+	// Search a single direction and append reachable coordinates until blocked.
+	void SearchDirection(int row, int col, int d_row, int d_col, 
+						 Bitboard occupied_mask, std::vector<Coordinate>& targets_out) const;
 };
 
 #endif

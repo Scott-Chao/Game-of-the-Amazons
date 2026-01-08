@@ -30,12 +30,24 @@
     <ClCompile Include="game_model.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
+    <ClCompile Include="ai_engine.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="game_model.h">
       <Filter>头文件</Filter>
     </ClInclude>
     <ClInclude Include="game_renderer.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="bitboard.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="ai_engine.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="game_constant.h">
       <Filter>头文件</Filter>
     </ClInclude>
   </ItemGroup>

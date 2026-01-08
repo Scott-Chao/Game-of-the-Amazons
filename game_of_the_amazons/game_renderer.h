@@ -6,46 +6,32 @@
 #include <vector>
 #include "game_model.h" // Requires Coordinate, CellState, and GameModel definition
 
-/**
- * @brief Structure to define button coordinates and text for UI elements.
- */
+// Simple structure describing a rectangular UI button and its label.
 struct Button {
 	int x1, y1, x2, y2;
 	const TCHAR* text;
 };
 
-/**
- * @brief Manages all graphics and visual output for the game using the EasyX library.
- * All rendering constants are defined within this class.
- */
+// Responsible for all visual output using EasyX. Contains drawing constants and helper methods.
 class GameRenderer {
 public:
 	// --- Rendering Constants (Dimensions & Colors) ---
-	// Using static constexpr allows these definitions to live in the header without
-	// causing LNK2005 errors in multiple compilation units.
+	// Static constexpr values live in header safely without multiple-definition issues.
 
-	/** Cell size in pixels */
-	static constexpr int kCellSizePx = 75;
+	static constexpr int kCellSizePx = 75; // Cell size in pixels
+	static constexpr int kBoardXStart = 40; // Board origin X
+	static constexpr int kBoardYStart = 40; // Board origin Y
+	static constexpr int kExtraHeight = 150; // Extra UI space below the board
 
-	/** Board starting X coordinate relative to the window */
-	static constexpr int kBoardXStart = 40;
-	/** Board starting Y coordinate relative to the window */
-	static constexpr int kBoardYStart = 40;
-
-	/** Extra space reserved below the board for UI elements (150px) */
-	static constexpr int kExtraHeight = 150; 
-
-	/** Calculated total window width */
 	static constexpr int kWindowWidth = kBoardXStart * 2 + GameModel::kBoardSize * kCellSizePx;
-	/** Calculated total window height */
 	static constexpr int kWindowHeight = kBoardYStart * 2 + GameModel::kBoardSize * kCellSizePx + kExtraHeight;
 
-	// Colors
+	// Color constants used by the renderer.
 	static constexpr COLORREF kColorLightBrown = RGB(210, 180, 140);
 	static constexpr COLORREF kColorDarkBrown = RGB(160, 82, 45);
-	static constexpr COLORREF kColorLightGreen = RGB(173, 255, 47); // Green for valid targets
-	static constexpr COLORREF kColorDarkGreen = RGB(107, 142, 35); // Green for valid targets
-	static constexpr COLORREF kColorSelection = RGB(255, 165, 0);   // Orange for selected piece
+	static constexpr COLORREF kColorLightGreen = RGB(173, 255, 47);
+	static constexpr COLORREF kColorDarkGreen = RGB(107, 142, 35);
+	static constexpr COLORREF kColorSelection = RGB(255, 165, 0);
 
 	// --- Lifecycle ---
 	GameRenderer();
@@ -73,6 +59,10 @@ public:
 	 */
 	void DrawMenu();
 
+	void DrawModeSelectMenu();
+
+	void DrawPaused();
+
 	/**
 	 * @brief Draws the game board, pieces, highlights, and status text.
 	 * * @param model The current state of the GameModel.
@@ -85,9 +75,11 @@ public:
 						const std::vector<Coordinate>& highlighted_move_targets = {},
 						const std::vector<Coordinate>& highlighted_arrow_targets = {});
 
-	// --- Input Handling ---
+	void DrawGameOver(const GameModel& model);
+
+	// --- Input Handling Helpers ---
 	/**
-	 * @brief Converts pixel coordinates (from mouse input) to logical board coordinates (row, col).
+	 * @brief Converts mouse pixel to board coordinate (row/col) if inside board.
 	 * * @param x_pixel X-coordinate in pixels.
 	 * @param y_pixel Y-coordinate in pixels.
 	 * @param out_coord Pointer to store the resulting board coordinate.
@@ -110,6 +102,11 @@ public:
 	 * @return The index of the clicked button (0, 1, 2, ...) or -1 if none.
 	 */
 	int GetPlayingButtonIndex(int x, int y) const;
+
+	int GetModeSelectButtonIndex(int x, int y) const;
+
+	int GetPausedButtonIndex(int x, int y) const;
+	int GetGameOverButtonIndex(int x, int y) const;
 
 private:
 	/**

@@ -127,6 +127,7 @@
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
+    <ClCompile Include="ai_engine.cpp" />
     <ClCompile Include="game_controller.cpp" />
     <ClCompile Include="game_controller.h" />
     <ClCompile Include="game_model.cpp" />
@@ -134,6 +135,9 @@
     <ClCompile Include="main.cpp" />
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="ai_engine.h" />
+    <ClInclude Include="bitboard.h" />
+    <ClInclude Include="game_constant.h" />
     <ClInclude Include="game_model.h" />
     <ClInclude Include="game_renderer.h" />
   </ItemGroup>
