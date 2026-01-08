@@ -1,520 +1,733 @@
 #include "game_model.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <vector>
+#include <sstream> // Added for string stream operations
+
+#include <cerrno>
+
 #include "ai_engine.h"
 #include "game_constant.h"
-#include <chrono>
-#include <iostream>
-#include <fstream>
-#include <cmath>
-#include <vector>
-#include <cstring>
-#include <algorithm> 
 
-// Return sign of integer: -1, 0, or 1.
-static int Sign(int val) {
-	if (val > 0) return 1;
-	if (val < 0) return -1;
-	return 0;
+namespace fs = std::filesystem;
+
+// -----------------------------------------------------------------------------
+// Internal Helpers & Constants (Anonymous Namespace)
+// -----------------------------------------------------------------------------
+
+namespace {
+
+// Helper to return the sign of an integer (-1, 0, 1).
+int Sign(int val) {
+    if (val > 0) return 1;
+    if (val < 0) return -1;
+    return 0;
 }
 
+// Initial positions for standard Amazon Chess (8x8).
+constexpr Bitboard kInitialWhiteAmazons =
+    Bit(7, 2) | Bit(7, 5) | Bit(5, 0) | Bit(5, 7);
+constexpr Bitboard kInitialBlackAmazons =
+    Bit(0, 2) | Bit(0, 5) | Bit(2, 0) | Bit(2, 7);
 
-// Initial bitboard positions for both sides.
-static constexpr Bitboard kInitialWhiteAmazons = 
-	Bit(7, 2) | Bit(7, 5) | Bit(5, 0) | Bit(5, 7);
-static constexpr Bitboard kInitialBlackAmazons = 
-	Bit(0, 2) | Bit(0, 5) | Bit(2, 0) | Bit(2, 7);
+// Converts a coordinate to an algebraic string (e.g., A1).
+std::string CoordToString(const Coordinate& coord) {
+    if (coord.row < 0 || coord.row >= GameModel::kBoardSize ||
+        coord.col < 0 || coord.col >= GameModel::kBoardSize) {
+        return "XX";
+    }
+    char col_char = 'A' + coord.col;
+    char row_char = '1' + (GameModel::kBoardSize - 1 - coord.row);
 
-static Coordinate kIndexToCoord[GameModel::kBoardSize * GameModel::kBoardSize] = {};
-Bitboard kRayMasks[GameModel::kBoardSize * GameModel::kBoardSize][8] = {};
+    return std::string() + col_char + row_char;
+}
 
+// Converts an algebraic string (e.g., A1) to a coordinate.
+uint8_t StringToCoord(const std::string& alg) {
+    int row = -1, col = -1;
+    if (alg.length() != 2) return -1;
+
+    char col_char = alg[0];
+    char row_char = alg[1];
+
+    if (col_char >= 'A' && col_char < 'A' + GameModel::kBoardSize) {
+        col = col_char - 'A';
+    }
+
+    if (row_char >= '1' && row_char <= '8') {
+        row = GameModel::kBoardSize - (row_char - '0');
+    }
+
+    return CoordToBitIndex(row, col);
+}
+
+}  // namespace
+
+// -----------------------------------------------------------------------------
+// Global Data Definitions (from bitboard.h)
+// -----------------------------------------------------------------------------
+
+Coordinate kIndexToCoord[GameModel::kBoardArea] = {};
+
+// Initialize the lookup table for bit index to coordinate conversion.
 void InitIndexToCoord() {
-	for (int i = 0; i < GameModel::kBoardSize * GameModel::kBoardSize; i++) {
-		BitIndexToCoord(i, &kIndexToCoord[i].row, &kIndexToCoord[i].col);
-	}
+    for (int i = 0; i < GameModel::kBoardArea; i++) {
+        BitIndexToCoord(i, &kIndexToCoord[i].row, &kIndexToCoord[i].col);
+    }
 }
 
-void PrecomputeRayMasks() {
-	for (int start_idx = 0; start_idx < GameModel::kBoardSize * GameModel::kBoardSize; ++start_idx) {
-		int r_start = kIndexToCoord[start_idx].row;
-		int c_start = kIndexToCoord[start_idx].col;
+Bitboard kRayMasks[GameModel::kBoardArea][8] = {};
+Bitboard kNeighborMasks[GameModel::kBoardArea] = {};
 
-		for (int dir = 0; dir < 8; ++dir) {
-			Bitboard mask = 0ULL;
-			int r = r_start;
-			int c = c_start;
+// Inits ray masks for all squares and directions.
+void InitRayMasks() {
+    for (int start_idx = 0; start_idx < GameModel::kBoardArea; ++start_idx) {
+        int r_start = kIndexToCoord[start_idx].row;
+        int c_start = kIndexToCoord[start_idx].col;
 
-			while (true) {
-				r += kDirections[dir][0];
-				c += kDirections[dir][1];
+        for (int dir = 0; dir < 8; ++dir) {
+            Bitboard mask = 0ULL;
+            int r = r_start;
+            int c = c_start;
 
-				if (r < 0 || r >= GameModel::kBoardSize || c < 0 || c >= GameModel::kBoardSize) {
-					break; 
-				}
+            while (true) {
+                r += kDirections[dir][0];
+                c += kDirections[dir][1];
 
-				mask |= Bit(r, c);
-			}
-			kRayMasks[start_idx][dir] = mask;
-		}
-	}
+                if (r < 0 || r >= GameModel::kBoardSize || c < 0 || c >= GameModel::kBoardSize) {
+                    break;
+                }
+                mask |= Bit(r, c);
+            }
+            kRayMasks[start_idx][dir] = mask;
+        }
+    }
 }
 
-// -------------------------------
-// Construction / Initialization
-// -------------------------------
+// Inits neighbor masks for all squares.
+void InitNeighborMasks() {
+    for (int idx = 0; idx < 64; ++idx) {
+        int row = idx / 8;
+        int col = idx % 8;
 
-// Construct an empty GameModel: clear 2D board and bitboards.
+        Bitboard mask = 0ULL;
+        for (int dir = 0; dir < 8; ++dir) {
+            int nr = row + kDirections[dir][0];
+            int nc = col + kDirections[dir][1];
+            if (nr >= 0 && nr < 8 && nc >= 0 && nc < 8) {
+                int neighbor_idx = nr * 8 + nc;
+                mask |= (1ULL << neighbor_idx);
+            }
+        }
+        kNeighborMasks[idx] = mask;
+    }
+}
+
+// -----------------------------------------------------------------------------
+// GameModel Implementation
+// -----------------------------------------------------------------------------
+
 GameModel::GameModel()
-	: current_player_(kWhiteAmazon),
-	white_amazons_(0ULL),
-	black_amazons_(0ULL),
-	arrows_(0ULL),
-	occupied_(0ULL),
-	current_state_({white_amazons_, black_amazons_, arrows_, occupied_}),
-	last_amazon_start_pos_{ -1, -1 },
-	last_amazon_end_pos_{ -1, -1 } {
+    : current_player_(kBlackAmazon),
+      white_amazons_(0ULL),
+      black_amazons_(0ULL),
+      arrows_(0ULL),
+      occupied_(0ULL),
+      current_state_({white_amazons_, black_amazons_, arrows_, occupied_}),
+      hash_key_(0),
+      last_amazon_start_pos_{-1, -1},
+      last_amazon_end_pos_{-1, -1} {
 }
 
-// Set bitboards to the standard starting layout and sync 2D view.
 void GameModel::InitializeBoard() {
-	white_amazons_ = kInitialWhiteAmazons;
-	black_amazons_ = kInitialBlackAmazons;
-	arrows_ = 0ULL;
-	occupied_ = white_amazons_ | black_amazons_ | arrows_;
-	current_player_ = kWhiteAmazon;
-	PrecomputeRayMasks();
-	InitIndexToCoord();
+    static bool initialized = false;
+    if (!initialized) {
+        InitIndexToCoord();
+        InitRayMasks();
+        InitNeighborMasks();
+        Zobrist::InitZobrist();
+        initialized = true;
+    }
+
+    white_amazons_ = kInitialWhiteAmazons;
+    black_amazons_ = kInitialBlackAmazons;
+    arrows_ = 0ULL;
+    occupied_ = white_amazons_ | black_amazons_ | arrows_;
+    current_player_ = kBlackAmazon;
+    current_state_ = {white_amazons_, black_amazons_, arrows_, occupied_};
+
+    hash_key_ = ComputeFullHash();
+    move_history_.clear();
+    game_record_.clear();
 }
 
-// -------------------------------
-// Move generation utilities
-// -------------------------------
-
-// Walk in a single direction from (row,col) and collect reachable squares until blocked.
-void GameModel::SearchDirection(int row, int col, int d_row, int d_col,
-	Bitboard occupied_mask, std::vector<Coordinate>& targets_out) const {
-	int r = row + d_row;
-	int c = col + d_col;
-
-	while (r >= 0 && r < kBoardSize && c >= 0 && c < kBoardSize) {
-		Bitboard target_bit = Bit(r, c);
-
-		if (occupied_mask & target_bit) {
-			break;
-		}
-
-		targets_out.push_back({ r, c });
-
-		r += d_row;
-		c += d_col;
-	}
+const CellState GameModel::GetCellState(int row, int col) const {
+    Bitboard mask = Bit(row, col);
+    if (white_amazons_ & mask) return kWhiteAmazon;
+    if (black_amazons_ & mask) return kBlackAmazon;
+    if (arrows_ & mask) return kArrow;
+    return kEmpty;
 }
+
+// -----------------------------------------------------------------------------
+// Movement Logic
+// -----------------------------------------------------------------------------
 
 Bitboard GameModel::GetQueenMoves(int start_idx, Bitboard occupied_mask) const {
-	Bitboard legal_targets = 0ULL;
+    Bitboard legal_targets = 0ULL;
 
-	for (int dir = 0; dir < 8; ++dir) {
-		Bitboard ray_mask = kRayMasks[start_idx][dir];
-		Bitboard blockers = occupied_mask & ray_mask;
+    for (int dir = 0; dir < 8; ++dir) {
+        Bitboard ray_mask = kRayMasks[start_idx][dir];
+        Bitboard blockers = occupied_mask & ray_mask;
 
-		if (blockers == 0ULL) {
-			legal_targets |= ray_mask;
-			continue;
-		}
+        if (blockers == 0ULL) {
+            legal_targets |= ray_mask;
+            continue;
+        }
 
-		int delta = kDirections[dir][0] * 8 + kDirections[dir][1];
+        // Calculate relative direction delta to determine LSB vs MSB search.
+        int delta = kDirections[dir][0] * 8 + kDirections[dir][1];
+        Bitboard valid_ray_segment = 0ULL;
 
-		Bitboard valid_ray_segment = 0ULL;
+        if (delta > 0) {
+            // Forward direction: blocker is the LSB.
+            int lsb_index = FindLSBIndex(blockers);
+            Bitboard first_blocker = (1ULL << lsb_index);
+            valid_ray_segment = ray_mask & (first_blocker - 1);
+        } else {
+            // Backward direction: blocker is the MSB.
+            int msb_index = FindMSBIndex(blockers);
+            Bitboard first_blocker = (1ULL << msb_index);
+            valid_ray_segment = ray_mask & (~(first_blocker | (first_blocker - 1)));
+        }
 
-		if (delta > 0) {
-			unsigned long lsb_index;
-			_BitScanForward64(&lsb_index, blockers);
-			Bitboard first_blocker = (1ULL << lsb_index);
-			valid_ray_segment = ray_mask & (first_blocker - 1);
-		} else {
-			unsigned long msb_index;
-			_BitScanReverse64(&msb_index, blockers);
-			Bitboard first_blocker = (1ULL << msb_index);
-			valid_ray_segment = ray_mask & (~(first_blocker | (first_blocker - 1)));
-		}
+        legal_targets |= valid_ray_segment;
+    }
 
-		legal_targets |= valid_ray_segment;
-	}
-
-	return legal_targets;
+    return legal_targets;
 }
 
-// Generate queen-like moves (8 directions) from start, given an occupied mask.
-void GameModel::GenerateQueenMoves(const Coordinate& start, Bitboard occupied_mask, std::vector<Coordinate>& targets_out) const {
-	targets_out.clear();
-	for (int i = 0; i < 8; ++i) {
-		SearchDirection(start.row, start.col, kDirections[i][0], kDirections[i][1], occupied_mask, targets_out);
-	}
+int GameModel::GenerateLegalMoves(Move* moves_buffer) const {
+    int count = 0;
+    
+    Bitboard player_amazons = (current_player_ == kWhiteAmazon) ? white_amazons_ : black_amazons_;
+    Bitboard current_amazons = player_amazons;
+
+    while (current_amazons != 0) {
+        int start_idx = PopLSB(current_amazons);
+        Bitboard start_bit = (1ULL << start_idx);
+
+        Bitboard move_targets_board = GetQueenMoves(start_idx, occupied_);
+        
+        while (move_targets_board != 0) {
+            int end_idx = PopLSB(move_targets_board);
+            Bitboard end_bit = (1ULL << end_idx);
+
+            Bitboard arrow_occupied_mask = (occupied_ ^ start_bit) | end_bit;
+            Bitboard arrow_targets_board = GetQueenMoves(end_idx, arrow_occupied_mask);
+
+            while (arrow_targets_board != 0) {
+                int arrow_idx = PopLSB(arrow_targets_board);
+                moves_buffer[count++] = Move(start_idx, end_idx, arrow_idx);
+            }
+        }
+    }
+    return count;
 }
 
-// Return all squares an amazon can move to from start_pos (using full occupied mask).
-std::vector<Coordinate> GameModel::GetAmazonTargets(const Coordinate& start_pos) const {
-	std::vector<Coordinate> targets;
-	GenerateQueenMoves(start_pos, occupied_, targets);
-	return targets;
-}
+// -----------------------------------------------------------------------------
+// Game Rule Validation & Execution
+// -----------------------------------------------------------------------------
 
-// Return all squares an amazon could shoot an arrow to from start_pos (using full occupied mask).
-std::vector<Coordinate> GameModel::GetArrowTargets(const Coordinate& start_pos) const {
-	std::vector<Coordinate> targets;
-	GenerateQueenMoves(start_pos, occupied_, targets);
-	return targets;
-}
-
-// -------------------------------
-// Path validation / rules
-// -------------------------------
-
-// Check straight-line path (horiz/vert/diag) is valid and unobstructed. Destination must be empty.
 bool GameModel::IsValidPath(const Coordinate& start, const Coordinate& end) const {
-	// 1. Check basic constraints
-	if (start == end) {
-		return false; // Cannot move to the same square
-	}
-	if (end.row < 0 || end.row >= kBoardSize || end.col < 0 || end.col >= kBoardSize) {
-		return false; // End position is out of bounds
-	}
+    if (start == end) return false;
+    if (end.row < 0 || end.row >= kBoardSize || end.col < 0 || end.col >= kBoardSize) return false;
 
-	// 2. Check linearity (horizontal, vertical, or diagonal)
-	int d_row = end.row - start.row;
-	int d_col = end.col - start.col;
+    int d_row = end.row - start.row;
+    int d_col = end.col - start.col;
 
-	bool is_linear = (d_row == 0) || (d_col == 0) || (std::abs(d_row) == std::abs(d_col));
+    // Check diagonal or straight lines
+    if (!((d_row == 0) || (d_col == 0) || (std::abs(d_row) == std::abs(d_col)))) {
+        return false;
+    }
 
-	if (!is_linear) {
-		return false; // Not a straight line move
-	}
+    // Destination must be empty
+    if (Bit(end.row, end.col) & occupied_) return false;
 
-	// 3. Check destination cell state
-	if (Bit(end.row, end.col) & occupied_) {
-		return false; // Destination must be empty (for both move and arrow shot)
-	}
+    int dr = Sign(d_row);
+    int dc = Sign(d_col);
+    int current_row = start.row + dr;
+    int current_col = start.col + dc;
 
-	// 4. Walk along the path and check for obstruction
-	int dr = Sign(d_row);
-	int dc = Sign(d_col);
-
-	int current_row = start.row + dr;
-	int current_col = start.col + dc;
-
-	// Walk along the path (excluding the end cell, as its emptiness is already checked)
-	while (current_row != end.row || current_col != end.col) {
-		if (Bit(current_row, current_col) & occupied_) {
-			return false; // Path is blocked by a piece or arrow
-		}
-
-		current_row += dr;
-		current_col += dc;
-	}
-
-	return true;
+    // Walk path to ensure no obstructions
+    while (current_row != end.row || current_col != end.col) {
+        if (Bit(current_row, current_col) & occupied_) return false;
+        current_row += dr;
+        current_col += dc;
+    }
+    return true;
 }
 
-// -------------------------------
-// Move execution and undo
-// -------------------------------
+bool GameModel::TryExecuteAmazonMove(const Coordinate& start, const Coordinate& end) {
+    if (current_player_ == kEmpty) return false;
 
-// Attempt to execute the amazon relocation portion of a move.
-bool GameModel::TryExecuteAmazonMove(const Coordinate& start_pos, const Coordinate& end_pos) {
-	if (current_player_ == kEmpty) {
-		return false;
-	} else if (current_player_ == kWhiteAmazon &&
-		!(Bit(start_pos.row, start_pos.col) & white_amazons_)) {
-		return false;
-	} else if (current_player_ == kBlackAmazon &&
-		!(Bit(start_pos.row, start_pos.col) & black_amazons_)) {
-		return false;
-	}
+    Bitboard my_amazons = (current_player_ == kWhiteAmazon) ? white_amazons_ : black_amazons_;
+    if (!(Bit(start.row, start.col) & my_amazons)) return false;
 
-	if (!IsValidPath(start_pos, end_pos)) {
-		return false;
-	}
+    if (!IsValidPath(start, end)) return false;
 
-	last_amazon_start_pos_ = start_pos;
-	last_amazon_end_pos_ = end_pos;
+    last_amazon_start_pos_ = start;
+    last_amazon_end_pos_ = end;
 
-	Bitboard start_mask = Bit(start_pos.row, start_pos.col);
-	Bitboard end_mask = Bit(end_pos.row, end_pos.col);
+    Bitboard start_mask = Bit(start.row, start.col);
+    Bitboard end_mask = Bit(end.row, end.col);
 
-	if (current_player_ == kWhiteAmazon) {
-		white_amazons_ = (white_amazons_ & (~start_mask)) | end_mask;
-	} else {
-		black_amazons_ = (black_amazons_ & (~start_mask)) | end_mask;
-	}
+    if (current_player_ == kWhiteAmazon) {
+        white_amazons_ = (white_amazons_ & (~start_mask)) | end_mask;
+    } else {
+        black_amazons_ = (black_amazons_ & (~start_mask)) | end_mask;
+    }
 
-	occupied_ = white_amazons_ | black_amazons_ | arrows_;
-
-	current_state_ = { white_amazons_, black_amazons_, arrows_, occupied_ };
-
-	return true;
+    occupied_ = white_amazons_ | black_amazons_ | arrows_;
+    current_state_ = { white_amazons_, black_amazons_, arrows_, occupied_ };
+    return true;
 }
 
-// Attempt to execute the arrow shot portion and finalize the turn.
 bool GameModel::TryExecuteArrowMove(const Coordinate& amazon_pos, const Coordinate& arrow_pos) {
-	if (current_player_ == kEmpty || !IsValidPath(amazon_pos, arrow_pos)) {
-		return false;
-	}
+    if (current_player_ == kEmpty || !IsValidPath(amazon_pos, arrow_pos)) {
+        return false;
+    }
 
-	Bitboard arrow_mask = Bit(arrow_pos.row, arrow_pos.col);
-	arrows_ |= arrow_mask;
+    Bitboard arrow_mask = Bit(arrow_pos.row, arrow_pos.col);
+    arrows_ |= arrow_mask;
+    occupied_ = white_amazons_ | black_amazons_ | arrows_;
+    current_state_ = { white_amazons_, black_amazons_, arrows_, occupied_ };
 
-	occupied_ = white_amazons_ | black_amazons_ | arrows_;
+    // Record the completed move
+    game_record_.push_back({ current_player_, { last_amazon_start_pos_, last_amazon_end_pos_, arrow_pos } });
 
-	current_state_ = { white_amazons_, black_amazons_, arrows_, occupied_ };
-
-	SwitchPlayer();
-
-	last_amazon_start_pos_ = { -1, -1 };
-	last_amazon_end_pos_ = { -1, -1 };
-
-	return true;
+    SwitchPlayer();
+    last_amazon_start_pos_ = { -1, -1 };
+    last_amazon_end_pos_ = { -1, -1 };
+    return true;
 }
 
 void GameModel::MakeMove(const Move& move) {
-	move_history_.push_back(move);
+    move_history_.push_back(move);
 
-	int start_idx = CoordToBitIndex(move.StartPos.row, move.EndPos.col);
-	int end_idx = CoordToBitIndex(move.EndPos.row, move.EndPos.col);
-	int arrow_idx = CoordToBitIndex(move.ArrowPos.row, move.EndPos.col);
+    int start_idx = move.start;
+    int end_idx = move.end;
+    int arrow_idx = move.arrow;
 
-	Bitboard start_bit = Bit(move.StartPos.row, move.StartPos.col);
-	Bitboard end_bit = Bit(move.EndPos.row, move.EndPos.col);
-	Bitboard arrow_bit = Bit(move.ArrowPos.row, move.ArrowPos.col);
+    Bitboard start_bit = (1ULL << start_idx);
+    Bitboard end_bit = (1ULL << end_idx);
+    Bitboard arrow_bit = (1ULL << arrow_idx);
 
-	int player_layer = (current_player_ == kWhiteAmazon) ? 0 : 1;
+    int player_layer = (current_player_ == kWhiteAmazon) ? 0 : 1;
+
+    // Update Hash incrementally
+    hash_key_ ^= Zobrist::table[player_layer][start_idx];
+    hash_key_ ^= Zobrist::table[player_layer][end_idx];
+    hash_key_ ^= Zobrist::table[2][arrow_idx];
+    hash_key_ ^= Zobrist::black_turn;
+
+    if (current_player_ == kWhiteAmazon) {
+        white_amazons_ = (white_amazons_ & (~start_bit)) | end_bit;
+    } else {
+        black_amazons_ = (black_amazons_ & (~start_bit)) | end_bit;
+    }
+
+    arrows_ |= arrow_bit;
+    occupied_ = white_amazons_ | black_amazons_ | arrows_;
+    current_state_ = { white_amazons_, black_amazons_, arrows_, occupied_ };
+
+    SwitchPlayer();
+}
+
+void GameModel::UndoLastMove() {
+    if (move_history_.empty()) return;
+
+    const Move last_move = move_history_.back();
+    move_history_.pop_back();
+
+    SwitchPlayer(); // Revert to the player who made the move
+
+    int start_idx = last_move.start;
+    int end_idx = last_move.end;
+    int arrow_idx = last_move.arrow;
+
+    int player_layer = (current_player_ == kWhiteAmazon) ? 0 : 1;
+
+    // Revert Hash
+    hash_key_ ^= Zobrist::black_turn;
+    hash_key_ ^= Zobrist::table[2][arrow_idx];
+    hash_key_ ^= Zobrist::table[player_layer][end_idx];
     hash_key_ ^= Zobrist::table[player_layer][start_idx];
 
-	hash_key_ ^= Zobrist::table[player_layer][end_idx];
+    Bitboard arrow_bit = (1ULL << arrow_idx);
+    arrows_ &= ~arrow_bit;
 
-	hash_key_ ^= Zobrist::table[2][arrow_idx];
+    Bitboard start_bit = (1ULL << start_idx);
+    Bitboard end_bit = (1ULL << end_idx);
 
-	hash_key_ ^= Zobrist::black_turn;
+    if (current_player_ == kWhiteAmazon) {
+        white_amazons_ = (white_amazons_ & (~end_bit)) | start_bit;
+    } else {
+        black_amazons_ = (black_amazons_ & (~end_bit)) | start_bit;
+    }
 
-	if (current_player_ == kWhiteAmazon) {
-		white_amazons_ = (white_amazons_ & (~start_bit)) | end_bit;
-	}
-	else {
-		black_amazons_ = (black_amazons_ & (~start_bit)) | end_bit;
-	}
-
-	arrows_ |= arrow_bit;
-	occupied_ = white_amazons_ | black_amazons_ | arrows_;
-
-	current_state_ = { white_amazons_, black_amazons_, arrows_, occupied_ };
-
-	SwitchPlayer();
+    occupied_ = white_amazons_ | black_amazons_ | arrows_;
+    current_state_ = { white_amazons_, black_amazons_, arrows_, occupied_ };
 }
 
-// Undo the last amazon relocation if an arrow placement failed.
-void GameModel::UndoLastMove() {
-	if (move_history_.empty()) {
-		return;
-	}
+bool GameModel::MakeRandomMoveFast(std::mt19937& rng) {
+    Move moves[kMaxLegalMoves]; 
+    int count = 0;
 
-	const Move last_move = move_history_.back();
-	move_history_.pop_back();
+    Bitboard my_amazons = (current_player_ == kWhiteAmazon) ? white_amazons_ : black_amazons_;
+    
+    Bitboard amazons_iter = my_amazons;
+    while (amazons_iter) {
+        int start_idx = PopLSB(amazons_iter);
+        Bitboard start_bit = (1ULL << start_idx);
 
-	SwitchPlayer();
+        Bitboard targets = GetQueenMoves(start_idx, occupied_);
+        while (targets) {
+            int end_idx = PopLSB(targets);
+            
+            Bitboard temp_occ = (occupied_ & ~start_bit) | (1ULL << end_idx);
+            
+            Bitboard arrow_targets = GetQueenMoves(end_idx, temp_occ);
+            while (arrow_targets) {
+                int arrow_idx = PopLSB(arrow_targets);
+                
+                moves[count].start = static_cast<uint8_t>(start_idx);
+                moves[count].end   = static_cast<uint8_t>(end_idx);
+                moves[count].arrow = static_cast<uint8_t>(arrow_idx);
+                count++;
+            }
+        }
+    }
 
-	Bitboard arrow_bit = Bit(last_move.ArrowPos.row, last_move.ArrowPos.col);
-	arrows_ &= ~arrow_bit;
+    if (count == 0) return false;
 
-	Bitboard start_bit = Bit(last_move.StartPos.row, last_move.StartPos.col);
-	Bitboard end_bit = Bit(last_move.EndPos.row, last_move.EndPos.col);
+    std::uniform_int_distribution<int> dist(0, count - 1);
+    Move& chosen = moves[dist(rng)];
 
-	if (current_player_ == kWhiteAmazon) {
-		white_amazons_ = (white_amazons_ & (~end_bit)) | start_bit;
-	} else {
-		black_amazons_ = (black_amazons_ & (~end_bit)) | start_bit;
-	}
+    int s_idx = chosen.start;
+    int e_idx = chosen.end;
+    int a_idx = chosen.arrow;
+    
+    int layer = (current_player_ == kWhiteAmazon) ? 0 : 1;
+    Bitboard s_bit = (1ULL << s_idx);
+    Bitboard e_bit = (1ULL << e_idx);
+    Bitboard a_bit = (1ULL << a_idx);
 
-	occupied_ = white_amazons_ | black_amazons_ | arrows_;
+    hash_key_ ^= Zobrist::table[layer][s_idx];
+    hash_key_ ^= Zobrist::table[layer][e_idx];
+    hash_key_ ^= Zobrist::table[2][a_idx];
+    hash_key_ ^= Zobrist::black_turn;
 
-	current_state_ = { white_amazons_, black_amazons_, arrows_, occupied_ };
+    if (current_player_ == kWhiteAmazon) {
+        white_amazons_ = (white_amazons_ & ~s_bit) | e_bit;
+    } else {
+        black_amazons_ = (black_amazons_ & ~s_bit) | e_bit;
+    }
+    arrows_ |= a_bit;
+    occupied_ = white_amazons_ | black_amazons_ | arrows_;
+
+    SwitchPlayer();
+    
+    return true;
 }
 
-
-// -------------------------------
-// Legal move enumeration
-// -------------------------------
-
-// Generate all legal S->D->R moves for the current player.
-std::vector<Move> GameModel::GenerateLegalMoves() const {
-	std::vector<Move> legal_moves;
-	legal_moves.reserve(40000);
-	Bitboard player_amazons = (current_player_ == kWhiteAmazon) ? white_amazons_ : black_amazons_;
-	Bitboard current_amazons = player_amazons;
-
-	while (current_amazons != 0) {
-		int start_idx = PopLSB(current_amazons);
-
-		Bitboard start_bit = (1ULL << start_idx);
-		Coordinate start_coord = kIndexToCoord[start_idx];
-
-		Bitboard move_targets_board = GetQueenMoves(start_idx, occupied_);
-		Bitboard current_move_targets = move_targets_board;
-
-		while (current_move_targets != 0) {
-			int end_idx = PopLSB(current_move_targets);
-
-			Bitboard end_bit = (1ULL << end_idx);
-			Coordinate end_coord = kIndexToCoord[end_idx];
-
-			Bitboard arrow_occupied_mask = (occupied_ & (~start_bit)) | end_bit;
-
-			Bitboard arrow_targets_board = GetQueenMoves(end_idx, arrow_occupied_mask);
-			Bitboard current_arrow_targets = arrow_targets_board;
-
-			while (current_arrow_targets != 0) {
-				int arrow_idx = PopLSB(current_arrow_targets);
-
-				Coordinate arrow_coord = kIndexToCoord[arrow_idx];
-
-				legal_moves.push_back({ start_coord, end_coord, arrow_coord });
-			}
-		}
-	}
-
-	return legal_moves;
-}
-
-int GameModel::CountLegalMoves() const {
-	int move_count = 0;
-		
-	Bitboard player_amazons = (current_player_ == kWhiteAmazon) ? white_amazons_ : black_amazons_;
-	Bitboard current_amazons = player_amazons;
-	
-	while (current_amazons != 0) {
-		int start_idx = PopLSB(current_amazons); 
-		Bitboard start_bit = (1ULL << start_idx);
-
-		Bitboard move_targets_board = GetQueenMoves(start_idx, occupied_);
-		Bitboard current_move_targets = move_targets_board;
-
-		while (current_move_targets != 0) {
-			int end_idx = PopLSB(current_move_targets);
-			
-			Bitboard arrow_occupied_mask = (occupied_ & (~start_bit)) | (1ULL << end_idx);
-
-			Bitboard arrow_targets_board = GetQueenMoves(end_idx, arrow_occupied_mask);
-			Bitboard current_arrow_targets = arrow_targets_board;
-
-			while (current_arrow_targets != 0) {
-				PopLSB(current_arrow_targets);
-				move_count++;
-			}
-		}
-	}
-
-	return move_count;
-}
+// -----------------------------------------------------------------------------
+// State & UI Helpers
+// -----------------------------------------------------------------------------
 
 void GameModel::SwitchPlayer() {
-	current_player_ = (current_player_ == kWhiteAmazon) ? kBlackAmazon : kWhiteAmazon;
+    current_player_ = (current_player_ == kWhiteAmazon) ? kBlackAmazon : kWhiteAmazon;
 }
 
 bool GameModel::IsGameOver() const {
-	std::vector<Move> legal_moves;
-	legal_moves = GenerateLegalMoves();
-	return legal_moves.empty();
+	Bitboard player_amazons = (current_player_ == kWhiteAmazon) ? white_amazons_ : black_amazons_;
+
+    while (player_amazons) {
+		int start_idx = PopLSB(player_amazons);
+		Bitboard start_bit = (1ULL << start_idx);
+
+		Bitboard move_targets = GetQueenMoves(start_idx, occupied_);
+
+        while (move_targets) {
+            int end_idx = PopLSB(move_targets);
+            Bitboard end_bit = (1ULL << end_idx);
+            Bitboard arrow_occupied_mask = (occupied_ ^ start_bit) | end_bit;
+            Bitboard arrow_targets = GetQueenMoves(end_idx, arrow_occupied_mask);
+            if (arrow_targets != 0) {
+                return false; // Found at least one legal move
+			}
+        }
+    }
+
+    return true;
 }
 
 CellState GameModel::GetWinner() const {
-	if (!IsGameOver()) {
-		return kEmpty;
-	}
-
-	return (current_player_ == kWhiteAmazon) ? kBlackAmazon : kWhiteAmazon;
+    if (!IsGameOver()) return kEmpty;
+    return (current_player_ == kWhiteAmazon) ? kBlackAmazon : kWhiteAmazon;
 }
 
-uint64_t ComputeFullHash(const GameModel& model) {
-	uint64_t h = 0;
-	Bitboard white = model.GetBitboardState().white_amazons;
-	Bitboard black = model.GetBitboardState().black_amazons;
-	Bitboard arrows = model.GetBitboardState().arrows;
+void GameModel::SearchDirection(int row, int col, int d_row, int d_col,
+                                Bitboard occupied_mask, std::vector<Coordinate>& targets_out) const {
+    int r = row + d_row;
+    int c = col + d_col;
 
-	while (white) {
-		int idx = FindLSBIndex(white);
-		h ^= Zobrist::table[0][idx];
-		white &= (white - 1);
-	}
-	while (black) {
-		int idx = FindLSBIndex(black);
-		h ^= Zobrist::table[1][idx];
-		black &= (black - 1);
-	}
-	while (arrows) {
-		int idx = FindLSBIndex(arrows);
-		h ^= Zobrist::table[2][idx];
-		arrows &= (arrows - 1);
-	}
-
-	if (model.GetCurrentPlayer() == kBlackAmazon) {
-		h ^= Zobrist::black_turn;
-	}
-
-	return h;
+    while (r >= 0 && r < kBoardSize && c >= 0 && c < kBoardSize) {
+        Bitboard target_bit = Bit(r, c);
+        if (occupied_mask & target_bit) break;
+        targets_out.push_back({r, c});
+        r += d_row;
+        c += d_col;
+    }
 }
 
-// -------------------------------
-// Persistence: Save / Load
-// -------------------------------
+std::vector<Coordinate> GameModel::GetAmazonTargets(const Coordinate& start) const {
+    std::vector<Coordinate> targets;
+    GenerateQueenMoves(start, occupied_, targets);
+    return targets;
+}
 
-// Save current player and Bitboard to a text file.
+std::vector<Coordinate> GameModel::GetArrowTargets(const Coordinate& start) const {
+    return GetAmazonTargets(start); // Logic is identical to Queen moves
+}
+
+void GameModel::GenerateQueenMoves(const Coordinate& start, Bitboard occupied_mask,
+                                   std::vector<Coordinate>& targets_out) const {
+    targets_out.clear();
+    for (int i = 0; i < 8; ++i) {
+        SearchDirection(start.row, start.col, kDirections[i][0], kDirections[i][1], occupied_mask, targets_out);
+    }
+}
+
+uint64_t GameModel::ComputeFullHash() const {
+    uint64_t h = 0;
+    Bitboard white = current_state_.white_amazons;
+    Bitboard black = current_state_.black_amazons;
+    Bitboard arrows = current_state_.arrows;
+
+    while (white) {
+        int idx = PopLSB(white);
+        h ^= Zobrist::table[0][idx];
+    }
+    while (black) {
+        int idx = PopLSB(black);
+        h ^= Zobrist::table[1][idx];
+    }
+    while (arrows) {
+        int idx = PopLSB(arrows);
+        h ^= Zobrist::table[2][idx];
+    }
+
+    if (current_player_ == kBlackAmazon) {
+        h ^= Zobrist::black_turn;
+    }
+    return h;
+}
+
+// -----------------------------------------------------------------------------
+// Persistence Implementation
+// -----------------------------------------------------------------------------
+
+std::string GameModel::MoveToString(const RecordEntry& entry) {
+    std::string player_prefix = (entry.player == kWhiteAmazon) ? "W: " : "B: ";
+    std::string start = CoordToString(entry.move.GetStartPos());
+    std::string end = CoordToString(entry.move.GetEndPos());
+    std::string arrow = CoordToString(entry.move.GetArrowPos());
+
+    return player_prefix + start + " - " + end + " @ " + arrow;
+}
+
+bool GameModel::CreateSaveDirectoryExists() const {
+    std::error_code ec;
+    fs::create_directories(kSaveDir, ec);
+    if (ec) {
+        std::cerr << "Error creating save directory: " << ec.message() << std::endl;
+        return false;
+    }
+    return true;
+}
+
+fs::path GameModel::GetSaveFilePath(const std::string& filename) const {
+    return fs::path(kSaveDir) / (filename + kSaveExtension);
+}
+
+std::vector<std::string> GameModel::ListSaveFiles() const {
+    std::vector<std::string> files;
+
+    if (!CreateSaveDirectoryExists()) {
+        return files;
+    }
+
+    try {
+        const size_t ext_len = std::string(kSaveExtension).length();
+
+        for (const auto& entry : fs::directory_iterator(kSaveDir)) {
+            if (entry.is_regular_file()) {
+                std::string filename = entry.path().filename().string();
+
+                if (filename.length() > ext_len &&
+                    filename.substr(filename.length() - ext_len) == kSaveExtension) {
+                    files.push_back(filename.substr(0, filename.length() - ext_len));
+                }
+            }
+        }
+    } catch (const fs::filesystem_error& e) {
+        std::cerr << "Error listing save files: " << e.what() << std::endl;
+    }
+
+    std::sort(files.begin(), files.end());
+    return files;
+}
+
 bool GameModel::SaveGame(const std::string& filename) const {
-	// Open file stream for writing
-	std::ofstream outfile(filename);
+    if (!CreateSaveDirectoryExists()) {
+        std::cerr << "SaveGame Error: Failed to ensure directory exists" << std::endl;
+        return false;
+    }
 
-	if (!outfile.is_open()) {
-		std::cerr << "Error: Could not open file for saving: " << filename << std::endl;
-		return false;
-	}
+    const std::string full_path = GetSaveFilePath(filename).string();
+    std::ofstream ofs(full_path, std::ios::binary | std::ios::out);
 
-	// Write current player ID
-	outfile << current_player_ << "\n";
+    if (!ofs.is_open()) {
+        std::cerr << "SaveGame Error: Failed to open file for writing: " << full_path
+            << " (errno: " << errno << ")." << std::endl;
+        return false;
+    }
 
-	// Write Bitboard state (8 * 8 grid)
-	outfile << white_amazons_ << "\n";
-	outfile << black_amazons_ << "\n";
-	outfile << arrows_ << "\n";
+    // 1. Write Binary Data
+    int player_id = static_cast<int>(current_player_);
+    ofs.write(reinterpret_cast<const char*>(&player_id), sizeof(player_id));
+    ofs.write(reinterpret_cast<const char*>(&white_amazons_), sizeof(Bitboard));
+    ofs.write(reinterpret_cast<const char*>(&black_amazons_), sizeof(Bitboard));
+    ofs.write(reinterpret_cast<const char*>(&arrows_), sizeof(Bitboard));
 
-	outfile.close();
-	std::cout << "Game saved successfully to: " << filename << std::endl;
-	return true;
+    // 2. Write Text Data (Move History)
+    ofs << "\n";
+
+    size_t history_size = game_record_.size();
+    ofs << history_size << "\n";
+
+    for (size_t i = 0; i < history_size; ++i) {
+        std::string move_str = MoveToString(game_record_[i]);
+        ofs << move_str << "\n";
+    }
+
+    ofs.close();
+
+    if (ofs.fail() || ofs.bad()) {
+        std::cerr << "SaveGame Error: File stream error." << std::endl;
+        return false;
+    }
+
+    return true;
 }
 
-// Load current player and board state from a file and sync bitboards.
 bool GameModel::LoadGame(const std::string& filename) {
-	// Open file stream for reading
-	std::ifstream infile(filename);
+    const std::string full_path = GetSaveFilePath(filename).string();
+    std::ifstream ifs(full_path, std::ios::binary | std::ios::in);
 
-	if (!infile.is_open()) {
-		std::cerr << "Error: Could not open file for loading: " << filename << std::endl;
-		return false;
-	}
+    if (!ifs.is_open()) return false;
 
-	// Read current player ID
-	int current_player_id;
-	if (!(infile >> current_player_id)) {
-		std::cerr << "Error: Failed to read current player from file: " << filename << std::endl;
-		return false;
-	}
-	current_player_ = static_cast<CellState>(current_player_id);
-	
-	// Basic validation of player ID
-	if (current_player_ != kWhiteAmazon && current_player_ != kBlackAmazon) {
-		std::cerr << "Error: Invalid player ID read from file: " << current_player_ << std::endl;
-		return false;
-	}
+    // 1. Read Binary Data
+    int player_id;
+    ifs.read(reinterpret_cast<char*>(&player_id), sizeof(player_id));
+    current_player_ = static_cast<CellState>(player_id);
 
-	// Read Bitboard state (8 * 8 grid)
-	infile >> white_amazons_ >> black_amazons_ >> arrows_;
-	occupied_ = white_amazons_ | black_amazons_ | arrows_;
+    ifs.read(reinterpret_cast<char*>(&white_amazons_), sizeof(Bitboard));
+    ifs.read(reinterpret_cast<char*>(&black_amazons_), sizeof(Bitboard));
+    ifs.read(reinterpret_cast<char*>(&arrows_), sizeof(Bitboard));
 
-	infile.close();
-	std::cout << "Game loaded successfully from: " << filename << std::endl;
-	return true;
+    // Restore state from binary data
+    occupied_ = white_amazons_ | black_amazons_ | arrows_;
+    current_state_ = {white_amazons_, black_amazons_, arrows_, occupied_};
+    move_history_ = {};
+    hash_key_ = ComputeFullHash();
+
+    game_record_.clear();
+
+    // 2. Read Text Data (History)
+    // Transition from binary to text: read count
+    size_t history_size = 0;
+    if (!(ifs >> history_size)) {
+        ifs.close();
+        return true; // No history or old format, but board is loaded
+    }
+
+    std::string temp_line;
+    std::getline(ifs, temp_line); // Consume newline after size
+
+    for (size_t i = 0; i < history_size; ++i) {
+        if (!std::getline(ifs, temp_line)) {
+            break;
+        }
+
+        RecordEntry entry;
+
+        if (temp_line.size() > 1 && temp_line[0] == 'W') {
+            entry.player = kWhiteAmazon;
+        } else if (temp_line.size() > 1 && temp_line[0] == 'B') {
+            entry.player = kBlackAmazon;
+        } else {
+            continue;
+        }
+
+        // Expected format: "W: A1 - B2 @ C3" (length >= 3)
+        // Adjust substr indices based on exact formatting in MoveToString
+        if (temp_line.length() > 3) {
+            std::string move_str_part = temp_line.substr(3);
+            // Simple parsing assuming fixed width is risky, but matches MoveToString logic
+            // A1(0,1) - B2(5,2) @ C3(10,2)
+            entry.move.start = StringToCoord(move_str_part.substr(0, 2));
+            entry.move.end = StringToCoord(move_str_part.substr(5, 2));
+            entry.move.arrow = StringToCoord(move_str_part.substr(10, 2));
+
+            game_record_.push_back(entry);
+        }
+    }
+
+    ifs.close();
+    return true;
+}
+
+bool GameModel::DeleteSaveFile(const std::string& filename) {
+    fs::path full_path = GetSaveFilePath(filename);
+    std::error_code ec;
+
+    fs::remove(full_path, ec);
+
+    if (ec) {
+        std::cerr << "Error deleting file: " << ec.message() << std::endl;
+        return false;
+    }
+    return true;
+}
+
+bool GameModel::RenameSaveFile(const std::string& old_name, const std::string& new_name) {
+    fs::path old_path = GetSaveFilePath(old_name);
+    fs::path new_path = GetSaveFilePath(new_name);
+    std::error_code ec;
+
+    fs::rename(old_path, new_path, ec);
+
+    if (ec) {
+        std::cerr << "Error renaming file: " << ec.message() << std::endl;
+        return false;
+    }
+    return true;
 }

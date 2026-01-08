@@ -1,139 +1,139 @@
 #ifndef GAME_CONTROLLER_H_
 #define GAME_CONTROLLER_H_
 
+#include <graphics.h>
+#include <chrono>
+#include <vector>
+#include <string>
+
+#include "ai_engine.h"
 #include "game_model.h"
 #include "game_renderer.h"
-#include "ai_engine.h"
-#include <graphics.h>
-#include <vector>
 
-/**
- * @brief Manages the game flow, user input, state transitions, and rendering.
- * It acts as the intermediary between the GameModel and GameRenderer.
- */
+// Manages the main game loop, user input, state transitions, and AI integration.
 class GameController {
-public:
-	// --- Program States ---
-	/**
-	 * @brief Defines the main high-level states of the game.
-	 */
-	enum ProgramState {
-		kMenu,
-		kModeSelect,
-		kPlaying,
-		kPaused,
-		kGameOver
-	};
+ public:
+    // High-level program states.
+    enum ProgramState {
+        kMenu,
+        kModeSelect,
+        kPlaying,
+        kPaused,
+        kGameOver,
+        kSaving,
+        kLoading,
+        kRenaming
+    };
 
-	// --- Move Sub-States ---
-	/**
-	 * @brief Defines the sub-states during the kPlaying phase for the 3-step move process.
-	 */
-	enum MoveSubState {
-		kSelectingAmazon,
-		kSelectingMoveTarget,
-		kSelectingArrowTarget
-	};
+    // Sub-states for the 3-step move process (Select Amazon -> Move -> Shoot).
+    enum MoveSubState {
+        kSelectingAmazon,
+        kSelectingMoveTarget,
+        kSelectingArrowTarget
+    };
 
-	// --- AI Move States ---
-	enum AIMoveState {
-		kAI_Idle, 
-		kAI_MovingAmazon,
-		kAI_ShootingArrow,
-		kAI_Done
-	};
+    // Sub-states for AI turn execution (animation timing).
+    enum AIMoveState {
+        kAI_Idle,
+        kAI_MovingAmazon,
+        kAI_ShootingArrow,
+        kAI_Done
+    };
 
-	// --- Game Modes ---
-	enum GameMode {
-		kPlayerVsPlayer = 0,
-		kPlayerVsAIBlack = 1,
-		kPlayerVsAIWhite = 2,
-	};
+    // Game configuration modes.
+    enum GameMode {
+        kPlayerVsPlayer = 0,
+        kPlayerVsAIBlack = 1,
+        kPlayerVsAIWhite = 2,
+    };
 
-	/**
-	 * @brief Constructor: Initializes the model, renderer, and sets the initial program state.
-	 */
-	GameController();
+    GameController();
 
-	/**
-	 * @brief The main execution loop of the game. Handles continuous input, rendering, and exit conditions.
-	 */
-	void Run();
+    // Starts the main game loop.
+    void Run();
 
-private:
-	// --- Dependencies ---
-	GameModel game_model_;
-	GameRenderer game_renderer_;
-	AIEngine ai_engine_;
+ private:
+    // -------------------------------------------------------------------------
+    // Logic & Input Handling
+    // -------------------------------------------------------------------------
 
-	// --- State Variables ---
-	ProgramState current_state_;
-	MoveSubState move_sub_state_;
-	GameMode current_game_mode_;
+    // Processes input messages (mouse/key) and dispatches to handlers.
+    void HandleInput();
 
-	AIMoveState ai_move_state_;
-	Move current_ai_move_;
+    // Manages the AI logic state machine during AI turns.
+    // Returns true if AI performed an action/update this frame.
+    bool HandleAITurn();
 
-	// Coordinates storing the current move being composed (S -> D -> R)
-	Coordinate current_start_pos_; // S: Start position of the Amazon
-	Coordinate current_end_pos_;   // D: Destination position of the Amazon
+    // Updates potential move/arrow targets for rendering highlights.
+    void UpdateHighlights();
 
-	// Highlighting data calculated based on the current sub-state
-	std::vector<Coordinate> current_move_targets_;  // Legal D positions
-	std::vector<Coordinate> current_arrow_targets_; // Legal R positions
+    // Checks win conditions and transitions to Game Over if met.
+    void CheckForGameOver();
 
-	std::chrono::time_point<std::chrono::high_resolution_clock> last_click_time_;
-    static constexpr int kClickDebounceMs = 200; 
+    // -------------------------------------------------------------------------
+    // Input Handlers (Specific States)
+    // -------------------------------------------------------------------------
 
-	bool HandleAITurn();
+    void HandleMenuStateButtonClick(int x, int y);
+    void HandleModeSelectButtonClick(int x, int y);
 
-	// --- Input Handling ---
-	/**
-	 * @brief Polls and processes all pending input messages (mouse clicks, key presses).
-	 */
-	void HandleInput();
-	
-	/**
-	 * @brief Handles mouse clicks when the program is in the kMenu state.
-	 * @param x X-coordinate of the click.
-	 * @param y Y-coordinate of the click.
-	 */
-	void HandleMenuStateButtonClick(int x, int y);
+    // Handles clicks on the board during gameplay.
+    void HandlePlayingStateClick(const Coordinate& coord);
 
-	/**
-	 * @brief Handles mouse clicks on non-board elements (buttons) in the kPlaying state.
-	 * @param x X-coordinate of the click.
-	 * @param y Y-coordinate of the click.
-	 */
-	void HandlePlayingStateButtonClick(int x, int y);
+    // -------------------------------------------------------------------------
+    // Rendering
+    // -------------------------------------------------------------------------
 
-	void HandleModeSelectButtonClick(int x, int y);
+    void Render();
 
-	/**
-	 * @brief Handles mouse clicks on the game board in the kPlaying state.
-	 * Implements the core 3-step move logic.
-	 * @param coord The logical Coordinate of the clicked cell.
-	 */
-	void HandlePlayingStateClick(const Coordinate& coord);
+    // -------------------------------------------------------------------------
+    // Persistence Helpers
+    // -------------------------------------------------------------------------
 
-	// --- State Update & Logic ---
-	/**
-	 * @brief Calculates and populates the current_move_targets_ and current_arrow_targets_ vectors.
-	 * This determines which squares are highlighted for the user.
-	 */
-	void UpdateHighlights();
+    void EnterSavingState();
+    void EnterLoadingState();
+    void EnterRenamingState();
 
-	/**
-	 * @brief Checks if the current player has any legal moves remaining.
-	 * Transitions the state to kGameOver if no moves are found.
-	 */
-	void CheckForGameOver();
+    void HandleSavingInput(const ExMessage& msg);
+    void HandleLoadingInput(const ExMessage& msg);
+    void HandleRenamingInput(const ExMessage& msg);
 
-	// --- Rendering ---
-	/**
-	 * @brief Renders the UI based on the current program state (kMenu, kPlaying, kGameOver).
-	 */
-	void Render();
+    std::string FormatCurrentTime();
+    bool IsFilenameValid(const std::string& filename) const;
+    void RefreshFileList();
+
+    // -------------------------------------------------------------------------
+    // Member Variables
+    // -------------------------------------------------------------------------
+
+    GameModel game_model_;
+    GameRenderer game_renderer_;
+    AIEngine ai_engine_;
+
+    ProgramState current_state_;
+    MoveSubState move_sub_state_;
+    GameMode current_game_mode_;
+
+    AIMoveState ai_move_state_;
+    Move current_ai_move_;
+
+    // Intermediate move data (Start -> End -> Arrow)
+    Coordinate current_start_pos_;
+    Coordinate current_end_pos_;
+
+    std::vector<Coordinate> current_move_targets_;
+    std::vector<Coordinate> current_arrow_targets_;
+
+    // Persistence Data
+    std::vector<std::string> save_files_;
+    std::string current_filename_input_;
+    int selected_file_index_ = -1;
+    int current_page_ = 0;
+    std::chrono::system_clock::time_point current_save_time_; // Seemingly unused in .cpp
+
+    // Input Debouncing
+    std::chrono::time_point<std::chrono::high_resolution_clock> last_click_time_;
+    static constexpr int kClickDebounceMs = 200;
 };
 
-#endif
+#endif  // GAME_CONTROLLER_H_
