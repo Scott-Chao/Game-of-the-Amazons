@@ -365,17 +365,16 @@ double ComputePositionKingP2(const int distW_k[kBoardArea],
 }
 
 double ComputeMobility(const GameModel& model) {
-    const BitboardState bs = model.GetBitboardState();
-    const Bitboard occupied = bs.occupied;
+    const Bitboard occupied = model.occupied;
 
     // collect amazons
     std::vector<int> white, black;
-    Bitboard t = bs.white_amazons;
+    Bitboard t = model.white_amazons;
     while (t) {
         int idx = PopLSB(t);
         white.push_back(idx);
     }
-    t = bs.black_amazons;
+    t = model.black_amazons;
     while (t) {
         int idx = PopLSB(t);
         black.push_back(idx);
@@ -417,10 +416,9 @@ double ComputeMobility(const GameModel& model) {
 double ComputeRegion(int distW_q[kBoardArea], int distB_q[kBoardArea]) {
     double reg = 0.0;
     for (int i = 0; i < 64; ++i) {
-        if (distW_q[i] < kDistInf && distB_q[i] == kDistInf) {
+        if (distW_q[i] <= 8 && distB_q[i] > 8) {
             reg += 1.0;
-        }
-        else if (distB_q[i] < kDistInf && distW_q[i] == kDistInf) {
+        } else if (distB_q[i] <= 8 && distW_q[i] > 8) {
             reg -= 1.0;
         }
     }
@@ -428,7 +426,7 @@ double ComputeRegion(int distW_q[kBoardArea], int distB_q[kBoardArea]) {
 }
 
 int GetPhaseIndex(const GameModel& model) {
-    Bitboard occ = model.GetBitboardState().occupied;
+    Bitboard occ = model.occupied;
     int count = PopCount(occ);
     if (count <= 24) return 0;
     else if (count <= 40) return 1;
@@ -491,16 +489,15 @@ ScoreResult CalculateCompositeScore(const GameModel& model) {
     }
 
     // Compute Features
-    BitboardState bs = model.GetBitboardState();
-    Bitboard occ = bs.occupied;
+    Bitboard occ = model.occupied;
 
     int distW_q[64], distB_q[64];
     int distW_k[64], distB_k[64];
 
-    ComputeQueenDistance(occ, bs.white_amazons, distW_q, 32);
-    ComputeQueenDistance(occ, bs.black_amazons, distB_q, 32);
-    ComputeKingDistance(occ, bs.white_amazons, distW_k, 32);
-    ComputeKingDistance(occ, bs.black_amazons, distB_k, 32);
+    ComputeQueenDistance(occ, model.white_amazons, distW_q, 32);
+    ComputeQueenDistance(occ, model.black_amazons, distB_q, 32);
+    ComputeKingDistance(occ, model.white_amazons, distW_k, 32);
+    ComputeKingDistance(occ, model.black_amazons, distB_k, 32);
 
     double t1 = ComputeQueenTerritoryT1(model, distW_q, distB_q);
     double t2 = ComputeKingTerritoryT2(model, distW_k, distB_k);
@@ -544,65 +541,6 @@ ScoreResult CalculateCompositeScore(const GameModel& model) {
 }
 
 } // namespace Evaluation
-
-// -----------------------------------------------------------------------------
-// MCTS Move Generation & Heuristics (Auxiliary)
-// -----------------------------------------------------------------------------
-
-namespace MctsAux {
-
-// Checks if the 'mover' player will cause all of their amazons to become isolated
-// (unable to move) after executing the given move.
-// Isolation occurs if no amazon has a legal ray move in any direction.
-// NOTE: This function temporarily modifies the state and then undoes the move.
-bool CheckMoveForSelfIsolation(GameModel& state, const Move& move, CellState mover_player) {
-    // Apply move and record the state's hash key for undo.
-    state.MakeMove(move);
-
-    Move temp_buffer[kMaxLegalMoves];
-	int opponent_move_count = state.GenerateLegalMoves(temp_buffer);
-    if (opponent_move_count == 0) {
-        state.UndoLastMove();
-        return false;
-    }
-
-    bool has_legal_move = false;
-    const BitboardState bs = state.GetBitboardState();
-    Bitboard amazons = (mover_player == kWhiteAmazon) ? bs.white_amazons : bs.black_amazons;
-    Bitboard occupied = bs.occupied;
-
-    // Check each amazon of the mover for at least one legal ray move.
-    Bitboard current_amazon = amazons;
-    while (current_amazon) {
-        int amazon_idx = PopLSB(current_amazon);
-        auto [r, c] = kIndexToCoord[amazon_idx];
-
-        for (int d = 0; d < 8; ++d) {
-            int dr = kDirections[d][0];
-            int dc = kDirections[d][1];
-            int nr = r + dr, nc = c + dc;
-
-            // Check along the ray
-            if (nr >= 0 && nr < kBoardSize && nc >= 0 && nc < kBoardSize) {
-                int nidx = nr * kBoardSize + nc;
-                if ((occupied & (1ULL << nidx)) == 0) {
-                    has_legal_move = true;
-                    // Early exit from all loops once one legal move is found for any amazon
-                    goto END_ISOLATION_CHECK; 
-                }
-            }
-        }
-    }
-
-END_ISOLATION_CHECK:
-    // Restore the board state
-    state.UndoLastMove();
-    
-    // If no amazon has a legal move (has_legal_move == false), then it is self-isolation.
-    return !has_legal_move;
-}
-
-} // namespace MctsAux
 
 // -----------------------------------------------------------------------------
 // Helper Functions (Sigmoid, Probability)

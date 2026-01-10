@@ -77,20 +77,23 @@ class GameModel {
     // Resets the board to the standard initial configuration.
     void InitializeBoard();
 
+	// Board State Representation
+    Bitboard white_amazons;
+    Bitboard black_amazons;
+    Bitboard arrows;
+    Bitboard occupied;
+
+    CellState current_player = kWhiteAmazon;
+
     // -------------------------------------------------------------------------
     // Accessors & State Queries
     // -------------------------------------------------------------------------
 
-    CellState GetCurrentPlayer() const { return current_player_; }
-    void SetCurrentPlayer(CellState player_id) { current_player_ = player_id; }
+    CellState GetCurrentPlayer() const { return current_player; }
+    void SetCurrentPlayer(CellState player_id) { current_player = player_id; }
 
     // Returns the state of a specific cell.
     const CellState GetCellState(int row, int col) const;
-
-    // Returns a snapshot of the raw bitboards.
-    BitboardState GetBitboardState() const {
-        return {white_amazons_, black_amazons_, arrows_, occupied_};
-    }
 
     uint64_t GetHashKey() const { return hash_key_; }
 
@@ -106,9 +109,6 @@ class GameModel {
 
     // Executes a full move (Move + Shoot) and updates state/hash.
     void MakeMove(const Move& move);
-
-    // Reverts the last full move executed via MakeMove.
-    void UndoLastMove();
 
     // Performs a fast, random move for MCTS simulations.
     // It selects a Queen move first, then an Arrow shot.
@@ -182,19 +182,7 @@ class GameModel {
     // Data Members
     // -------------------------------------------------------------------------
 
-    Bitboard white_amazons_;
-    Bitboard black_amazons_;
-    Bitboard arrows_;
-    Bitboard occupied_;
-
-    // Cached struct representation for easier access by AI.
-    BitboardState current_state_;
-
-    CellState current_player_ = kWhiteAmazon;
     uint64_t hash_key_;
-
-    // History stack for Undo functionality (internal AI use).
-    std::vector<Move> move_history_;
 
     // Full game record including player info (for display/save).
     std::vector<RecordEntry> game_record_;

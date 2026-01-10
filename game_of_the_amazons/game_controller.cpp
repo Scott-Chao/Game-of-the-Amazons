@@ -361,8 +361,6 @@ void GameController::HandlePlayingStateClick(const Coordinate& coord) {
                     Render();
                     std::cout << "Turn complete.\n";
                 } else {
-                    // Rollback if execution failed
-                    game_model_.UndoLastMove();
                     move_sub_state_ = kSelectingAmazon;
                     UpdateHighlights();
                 }

@@ -25,14 +25,6 @@ extern Bitboard kNeighborMasks[64];
 // Function to initialize neighbor masks (called once at startup).
 void InitNeighborMasks();
 
-// Snapshot of the board state using bitboards.
-struct BitboardState {
-    Bitboard white_amazons;
-    Bitboard black_amazons;
-    Bitboard arrows;
-    Bitboard occupied;  // Union of all three above.
-};
-
 // -----------------------------------------------------------------------------
 // Bit Manipulation Helpers
 // -----------------------------------------------------------------------------
